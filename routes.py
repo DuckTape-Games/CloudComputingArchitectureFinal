@@ -3,7 +3,7 @@ from datetime import date
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 
 from auth.firebase import csrf_protect, current_user, login_required, roles_required
-from validation import ValidationError, parse_task, parse_time_entry
+from validation import ValidationError, parse_new_user, parse_task, parse_time_entry, task_contractor_uids
 
 web = Blueprint("web", __name__)
 api = Blueprint("api", __name__, url_prefix="/api")
@@ -63,12 +63,18 @@ def dashboard():
     user = current_user()
     contractor_uid = None if user["role"] == "administrator" else user["uid"]
     entries = store().entries(contractor_uid)
-    tasks = store().tasks()
+    tasks = store().tasks(contractor_uid)
     task_map = {task["id"]: task for task in tasks}
     people = {person["uid"]: person for person in store().contractors()} if user["role"] == "administrator" else {}
+    contractor_task_counts = {uid: sum(uid in task_contractor_uids(task) for task in tasks) for uid in people}
+    task_contractor_uids_map = {task["id"]: task_contractor_uids(task) for task in tasks}
+    task_contractor_names = {task["id"]: ", ".join(people.get(uid, {}).get("name", people.get(uid, {}).get("email", uid)) for uid in task_contractor_uids_map[task["id"]]) for task in tasks}
     return render_template("dashboard.html", user=user,
-                           tasks=tasks if user["role"] == "administrator" else store().tasks(user["uid"]),
+                           tasks=tasks,
                            entries=entries, task_map=task_map, people=people,
+                           contractor_task_counts=contractor_task_counts,
+                           task_contractor_uids_map=task_contractor_uids_map,
+                           task_contractor_names=task_contractor_names,
                            total=sum(float(entry.get("hours", 0)) for entry in entries),
                            contractors=store().contractors() if user["role"] == "administrator" else [])
 
@@ -82,7 +88,7 @@ def new_entry():
         try:
             data = parse_time_entry(request.form)
             task = store().task(data["task_id"])
-            if not task or task.get("contractor_uid") != current_user()["uid"]:
+            if not task or current_user()["uid"] not in task_contractor_uids(task):
                 abort(403)
             data["contractor_uid"] = current_user()["uid"]
             store().save_entry(data)
@@ -108,7 +114,7 @@ def edit_entry(entry_id):
         try:
             data = parse_time_entry(request.form)
             task = store().task(data["task_id"])
-            if not task or task.get("contractor_uid") != current_user()["uid"]:
+            if not task or current_user()["uid"] not in task_contractor_uids(task):
                 abort(403)
             data["contractor_uid"] = current_user()["uid"]
             store().save_entry(data, entry_id)
@@ -143,12 +149,84 @@ def create_task():
     except ValidationError as error:
         flash(str(error), "error")
         return redirect(url_for("web.dashboard")), 400
-    person = store().user(data["contractor_uid"])
-    if not person or person.get("role") != "contractor":
-        flash("Select a valid contractor.", "error")
+    if any(not (person := store().user(uid)) or person.get("role") != "contractor" for uid in data["contractor_uids"]):
+        flash("Select valid contractor accounts.", "error")
         return redirect(url_for("web.dashboard")), 400
     store().create_task(data)
     flash("Task created and assigned.", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web.post("/tasks/<task_id>/contractors")
+@roles_required("administrator")
+@csrf_protect
+def update_task_contractors(task_id):
+    task = store().task(task_id)
+    if not task:
+        abort(404)
+    selected = request.form.getlist("contractor_uids")
+    selected = list(dict.fromkeys(uid.strip() for uid in selected if uid.strip()))
+    if not selected:
+        flash("A task must have at least one assigned contractor.", "error")
+        return redirect(url_for("web.dashboard")), 400
+    if any(not (person := store().user(uid)) or person.get("role") != "contractor" for uid in selected):
+        flash("One or more selected accounts are not contractors.", "error")
+        return redirect(url_for("web.dashboard")), 400
+    store().update_task_contractors(task_id, selected)
+    flash("Task assignments updated.", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web.post("/users")
+@roles_required("administrator")
+@csrf_protect
+def create_user():
+    try:
+        data = parse_new_user(request.form)
+    except ValidationError as error:
+        flash(str(error), "error")
+        return redirect(url_for("web.dashboard")), 400
+    from firebase_admin import auth
+    try:
+        created = auth.create_user(email=data["email"], password=data["password"], display_name=data["name"], email_verified=False)
+        store().create_user_profile(created.uid, {"name": data["name"], "email": data["email"], "role": data["role"]})
+    except Exception:
+        # Avoid returning provider details that may contain internal account information.
+        flash("Could not create that account. Check whether the email is already registered and try again.", "error")
+        return redirect(url_for("web.dashboard")), 400
+    flash(f"{data['role'].title()} account created. Share the temporary password securely.", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web.post("/tasks/<task_id>/status")
+@login_required
+@csrf_protect
+def update_task_status(task_id):
+    task = store().task(task_id)
+    if not task:
+        abort(404)
+    user = current_user()
+    if user["role"] == "contractor":
+        if user["uid"] not in task_contractor_uids(task):
+            abort(403)
+        if task.get("status", "Open") not in {"Open", "In Progress", "Under Review"}:
+            flash("This task can no longer be submitted for review.", "error")
+            return redirect(url_for("web.dashboard")), 400
+        new_status = "Under Review"
+    elif user["role"] == "administrator":
+        new_status = request.form.get("status", "").strip()
+        if new_status not in {"Open", "In Progress", "Under Review", "Finished"}:
+            flash("Choose a valid task status.", "error")
+            return redirect(url_for("web.dashboard")), 400
+    else:
+        abort(403)
+    store().update_task_status(task_id, new_status)
+    saved_task = store().task(task_id)
+    if not saved_task or saved_task.get("status") != new_status:
+        current_app.logger.error("Task status update did not persist for task %s", task_id)
+        flash("The task status could not be saved. Please try again.", "error")
+        return redirect(url_for("web.dashboard")), 500
+    flash(f"Task marked {new_status.lower()}.", "success")
     return redirect(url_for("web.dashboard"))
 
 
@@ -171,7 +249,7 @@ def create_entry():
     except ValidationError as error:
         return jsonify(error=str(error)), 400
     task = store().task(data["task_id"])
-    if not task or task.get("contractor_uid") != user["uid"]:
+    if not task or user["uid"] not in task_contractor_uids(task):
         return jsonify(error="Task is not assigned to this contractor"), 403
     data["contractor_uid"] = user["uid"]
     return jsonify(id=store().save_entry(data)), 201
@@ -199,7 +277,7 @@ def entry_detail(entry_id):
     except ValidationError as error:
         return jsonify(error=str(error)), 400
     task = store().task(data["task_id"])
-    if not task or task.get("contractor_uid") != user["uid"]:
+    if not task or user["uid"] not in task_contractor_uids(task):
         return jsonify(error="Task is not assigned to this contractor"), 403
     data["contractor_uid"] = user["uid"]
     store().save_entry(data, entry_id)

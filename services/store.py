@@ -22,14 +22,19 @@ class FirestoreStore:
         snap = self.db.collection("users").document(uid).get()
         return snap.to_dict() if snap.exists else None
 
+    def create_user_profile(self, uid: str, data: dict[str, Any]) -> None:
+        self.db.collection("users").document(uid).set(data)
+
     def contractors(self) -> list[dict[str, Any]]:
         return [dict(s.to_dict(), uid=s.id) for s in self.db.collection("users").where("role", "==", "contractor").stream()]
 
     def tasks(self, contractor_uid: str | None = None) -> list[dict[str, Any]]:
         query = self.db.collection("tasks")
+        rows = [dict(s.to_dict(), id=s.id) for s in query.stream()]
         if contractor_uid:
-            query = query.where("contractor_uid", "==", contractor_uid)
-        return [dict(s.to_dict(), id=s.id) for s in query.stream()]
+            from validation import task_contractor_uids
+            rows = [row for row in rows if contractor_uid in task_contractor_uids(row)]
+        return rows
 
     def task(self, task_id: str) -> dict[str, Any] | None:
         snap = self.db.collection("tasks").document(task_id).get()
@@ -64,6 +69,12 @@ class FirestoreStore:
         data["created_at"] = datetime.now(timezone.utc)
         return self.db.collection("tasks").add(data)[1].id
 
+    def update_task_status(self, task_id: str, status: str) -> None:
+        self.db.collection("tasks").document(task_id).update({"status": status, "updated_at": datetime.now(timezone.utc)})
+
+    def update_task_contractors(self, task_id: str, contractor_uids: list[str]) -> None:
+        self.db.collection("tasks").document(task_id).update({"contractor_uids": contractor_uids, "updated_at": datetime.now(timezone.utc)})
+
 
 class MemoryStore:
     """Deterministic test adapter; never used by deployed configuration."""
@@ -73,9 +84,11 @@ class MemoryStore:
         self.entry_rows: dict[str, dict[str, Any]] = {}
 
     def user(self, uid): return self.users.get(uid)
+    def create_user_profile(self, uid, data): self.users[uid] = dict(data)
     def contractors(self): return [dict(v, uid=k) for k, v in self.users.items() if v.get("role") == "contractor"]
     def tasks(self, contractor_uid=None):
-        return [dict(v, id=k) for k, v in self.task_rows.items() if not contractor_uid or v.get("contractor_uid") == contractor_uid]
+        from validation import task_contractor_uids
+        return [dict(v, id=k) for k, v in self.task_rows.items() if not contractor_uid or contractor_uid in task_contractor_uids(v)]
     def task(self, task_id):
         row = self.task_rows.get(task_id)
         return dict(row, id=task_id) if row else None
@@ -99,3 +112,11 @@ class MemoryStore:
         task_id = uuid4().hex
         self.task_rows[task_id] = dict(data)
         return task_id
+    def update_task_contractors(self, task_id, contractor_uids):
+        if task_id in self.task_rows:
+            self.task_rows[task_id]["contractor_uids"] = list(contractor_uids)
+            self.task_rows[task_id].pop("contractor_uid", None)
+    def update_task_status(self, task_id, status):
+        if task_id in self.task_rows:
+            self.task_rows[task_id]["status"] = status
+            self.task_rows[task_id]["updated_at"] = datetime.now(timezone.utc)

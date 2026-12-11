@@ -11,6 +11,8 @@ A single-service Flask portal for the CISY 5813 final project. Jinja2 serves the
 - Contractors can read only their own time entries and can create, change, or delete only their own entries.
 - A time entry task must belong to the signed-in contractor. The server assigns the contractor UID; it ignores any client-supplied identity field.
 - Administrators can view all entries and create tasks for valid contractor profiles.
+- Administrators can create contractor and administrator accounts; Firebase Authentication identities and Firestore role profiles are created server-side.
+- Contractors can submit their assigned tasks for review; administrators can mark tasks under review as finished.
 - Firestore is the only production storage implementation. `MemoryStore` exists only as a deterministic test adapter.
 
 ## Local setup
@@ -77,3 +79,7 @@ See `docs/architecture.md`, `docs/report-draft.md`, and `docs/manual-test-checkl
 - Firebase Admin SDK for Python: https://firebase.google.com/docs/admin/setup
 - Google Cloud Firestore Python client: https://cloud.google.com/python/docs/reference/firestore/latest
 - OWASP API Security Top 10 2023, API1 Broken Object Level Authorization: https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/
+
+### Multiple contractors and finished tasks
+
+Tasks now store assignments in a `contractor_uids` array. The app continues to read legacy tasks that have a single `contractor_uid`, so existing Firestore task documents do not need a manual migration. When an administrator edits an old task's assignments, it is saved using the new array field. Use Ctrl-click (Windows/Linux) or Command-click (macOS) to select multiple people in the assignment controls. Finished tasks are separated into a collapsible Finished tasks section; administrators can reopen them to Open. Contractors see finished tasks in their own collapsed section.

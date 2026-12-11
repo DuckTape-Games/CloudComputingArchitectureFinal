@@ -29,12 +29,41 @@ def parse_time_entry(data: dict) -> dict:
 
 def parse_task(data: dict) -> dict:
     title = str(data.get("title", "")).strip()
-    contractor_uid = str(data.get("contractor_uid", "")).strip()
+    contractor_uids = data.getlist("contractor_uids") if hasattr(data, "getlist") else data.get("contractor_uids", [])
+    if isinstance(contractor_uids, str):
+        contractor_uids = [contractor_uids]
+    contractor_uids = list(dict.fromkeys(str(uid).strip() for uid in contractor_uids if str(uid).strip()))
     description = str(data.get("description", "")).strip()
     if not title or len(title) > 100:
         raise ValidationError("Task title is required and must be under 100 characters.")
-    if not contractor_uid:
-        raise ValidationError("Select a contractor.")
+    if not contractor_uids:
+        raise ValidationError("Select at least one contractor.")
     if len(description) > 500:
         raise ValidationError("Task description must be under 500 characters.")
-    return {"title": title, "description": description, "contractor_uid": contractor_uid, "status": "Open"}
+    return {"title": title, "description": description, "contractor_uids": contractor_uids, "status": "Open"}
+
+
+def task_contractor_uids(task: dict) -> list[str]:
+    # Read legacy single-contractor tasks while new writes use contractor_uids.
+    assigned = task.get("contractor_uids")
+    if assigned is None:
+        assigned = [task.get("contractor_uid")] if task.get("contractor_uid") else []
+    elif isinstance(assigned, str):
+        assigned = [assigned]
+    return [uid for uid in assigned if uid]
+
+
+def parse_new_user(data: dict) -> dict:
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+    role = str(data.get("role", "")).strip()
+    password = str(data.get("password", ""))
+    if not name or len(name) > 100:
+        raise ValidationError("Name is required and must be under 100 characters.")
+    if "@" not in email or len(email) > 254:
+        raise ValidationError("Enter a valid email address.")
+    if role not in {"contractor", "administrator"}:
+        raise ValidationError("Choose contractor or administrator.")
+    if len(password) < 8 or len(password) > 128:
+        raise ValidationError("Password must be 8 to 128 characters.")
+    return {"name": name, "email": email, "role": role, "password": password}

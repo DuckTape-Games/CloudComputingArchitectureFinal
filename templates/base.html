@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Contractor Portal{% endblock %} | Northstar</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css', v='3') }}">
 </head>
 <body>
 <header class="topbar"><a class="brand" href="{{ url_for('web.dashboard') if session.get('uid') else url_for('web.login') }}"><span class="brand-mark">N</span><span>Northstar <small>Contractor Portal</small></span></a>
